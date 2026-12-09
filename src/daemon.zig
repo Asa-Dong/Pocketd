@@ -118,6 +118,28 @@ const ManagedService = struct {
     }
 };
 
+const PersistedService = struct {
+    id: u32,
+    name: []const u8,
+    custom_name: bool = false,
+    cmd_display: []const u8,
+    cwd: []const u8,
+    argv: []const []const u8,
+    env: []const []const u8 = &[_][]const u8{},
+    log_path: []const u8,
+    status: []const u8 = "stopped",
+    exit_code: ?i32 = null,
+    started_at: i64 = 0,
+    stopped_at: ?i64 = null,
+    last_error: ?[]const u8 = null,
+};
+
+const PersistedState = struct {
+    version: u32 = 1,
+    next_id: u32 = 1,
+    services: []const PersistedService = &[_]PersistedService{},
+};
+
 pub const FindResult = union(enum) {
     found: usize,
     not_found,
@@ -130,6 +152,7 @@ pub const Daemon = struct {
     next_id: u32 = 1,
     clk_tck: f64 = 100.0,
     logs_dir: []u8,
+    state_path: []u8,
     sock_path: []u8,
     lock_path: []u8,
     state_rev_path: []u8,
@@ -155,6 +178,9 @@ pub const Daemon = struct {
         }
         try protocol.ensureDir0700(allocator, logs_dir);
 
+        const state_path = try protocol.getServicesStatePath(allocator);
+        errdefer allocator.free(state_path);
+
         const sock_path = try protocol.getSocketPath(allocator);
         errdefer allocator.free(sock_path);
 
@@ -171,6 +197,7 @@ pub const Daemon = struct {
             .allocator = allocator,
             .services = std.ArrayList(ManagedService).init(allocator),
             .logs_dir = logs_dir,
+            .state_path = state_path,
             .sock_path = sock_path,
             .lock_path = lock_path,
             .state_rev_path = state_rev_path,
@@ -188,6 +215,7 @@ pub const Daemon = struct {
         }
         if (running_targets.items.len > 0) {
             self.stopServices(running_targets.items);
+            self.saveState();
         }
 
         for (self.services.items) |*svc| {
@@ -204,6 +232,7 @@ pub const Daemon = struct {
             self.lock_fd = -1;
         }
         self.allocator.free(self.logs_dir);
+        self.allocator.free(self.state_path);
         self.allocator.free(self.sock_path);
         self.allocator.free(self.lock_path);
         self.allocator.free(self.state_rev_path);
@@ -235,6 +264,9 @@ pub const Daemon = struct {
     pub fn run(self: *Daemon) !void {
         // Acquire single-instance exclusive lock BEFORE touching socket
         try self.acquireInstanceLock();
+
+        // Restore persisted service list (never auto-starting any service)
+        self.loadState();
 
         // Ignore SIGPIPE so client disconnects don't kill daemon
         const ign_act = std.posix.Sigaction{
@@ -355,6 +387,204 @@ pub const Daemon = struct {
         std.fs.renameAbsolute(tmp_path, self.state_rev_path) catch {};
     }
 
+    pub fn saveState(self: *Daemon) void {
+        if (self.state_path.len == 0) return;
+
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+
+        if (std.fs.path.dirname(self.state_path)) |dir| {
+            protocol.ensureDir0700(a, dir) catch {};
+        }
+
+        var items = a.alloc(PersistedService, self.services.items.len) catch return;
+        for (self.services.items, 0..) |svc, i| {
+            items[i] = .{
+                .id = svc.id,
+                .name = svc.name,
+                .custom_name = svc.custom_name,
+                .cmd_display = svc.cmd_display,
+                .cwd = svc.cwd,
+                .argv = svc.argv,
+                .env = svc.env,
+                .log_path = svc.log_path,
+                .status = svc.status.asStr(),
+                .exit_code = svc.exit_code,
+                .started_at = svc.started_at,
+                .stopped_at = svc.stopped_at,
+                .last_error = svc.last_error,
+            };
+        }
+
+        const payload = PersistedState{
+            .version = 1,
+            .next_id = self.next_id,
+            .services = items,
+        };
+
+        var buf = std.ArrayList(u8).init(a);
+        std.json.stringify(payload, .{}, buf.writer()) catch return;
+        buf.append('\n') catch return;
+
+        const tmp_path = std.fmt.allocPrint(a, "{s}.tmp", .{self.state_path}) catch return;
+        const tmp_z = a.dupeZ(u8, tmp_path) catch return;
+
+        const fd = std.posix.openZ(tmp_z, .{
+            .ACCMODE = .WRONLY,
+            .CREAT = true,
+            .TRUNC = true,
+            .CLOEXEC = true,
+        }, 0o600) catch return;
+
+        _ = fchmod(fd, 0o600);
+
+        var written: usize = 0;
+        var write_ok = true;
+        while (written < buf.items.len) {
+            const n = std.posix.write(fd, buf.items[written..]) catch {
+                write_ok = false;
+                break;
+            };
+            if (n == 0) {
+                write_ok = false;
+                break;
+            }
+            written += n;
+        }
+        if (write_ok) {
+            std.posix.fsync(fd) catch {};
+        }
+        std.posix.close(fd);
+
+        if (!write_ok) {
+            std.fs.deleteFileAbsolute(tmp_path) catch {};
+            return;
+        }
+        std.fs.renameAbsolute(tmp_path, self.state_path) catch {
+            std.fs.deleteFileAbsolute(tmp_path) catch {};
+        };
+    }
+
+    pub fn loadState(self: *Daemon) void {
+        if (self.state_path.len == 0) return;
+
+        const file = std.fs.openFileAbsolute(self.state_path, .{}) catch return;
+        defer file.close();
+
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+
+        const content = file.readToEndAlloc(a, 4 * 1024 * 1024) catch return;
+        if (content.len == 0) return;
+
+        const parsed = std.json.parseFromSlice(PersistedState, a, content, .{
+            .ignore_unknown_fields = true,
+        }) catch return;
+
+        var max_id: u32 = 0;
+        const now_sec = std.time.timestamp();
+
+        for (parsed.value.services) |ps| {
+            if (ps.id == 0 or ps.argv.len == 0) continue;
+
+            // Skip duplicate IDs
+            var dup_id = false;
+            for (self.services.items) |existing| {
+                if (existing.id == ps.id) {
+                    dup_id = true;
+                    break;
+                }
+            }
+            if (dup_id) continue;
+
+            const was_running = std.mem.eql(u8, ps.status, "running");
+            const restored_status: Status = if (std.mem.eql(u8, ps.status, "exited"))
+                .exited
+            else if (std.mem.eql(u8, ps.status, "crashed"))
+                .crashed
+            else
+                .stopped;
+
+            const svc = self.clonePersistedService(ps, restored_status, if (was_running) (ps.stopped_at orelse now_sec) else ps.stopped_at) catch continue;
+            self.services.append(svc) catch {
+                var owned = svc;
+                owned.deinit(self.allocator);
+                continue;
+            };
+            if (ps.id > max_id) max_id = ps.id;
+        }
+
+        const min_next = if (max_id < std.math.maxInt(u32)) max_id + 1 else std.math.maxInt(u32);
+        self.next_id = @max(self.next_id, @max(parsed.value.next_id, min_next));
+    }
+
+    fn clonePersistedService(
+        self: *Daemon,
+        ps: PersistedService,
+        restored_status: Status,
+        stopped_at: ?i64,
+    ) !ManagedService {
+        const name_owned = try self.allocator.dupe(u8, ps.name);
+        errdefer self.allocator.free(name_owned);
+
+        const cmd_owned = try self.allocator.dupe(u8, ps.cmd_display);
+        errdefer self.allocator.free(cmd_owned);
+
+        const cwd_owned = try self.allocator.dupe(u8, ps.cwd);
+        errdefer self.allocator.free(cwd_owned);
+
+        var argv_owned = try self.allocator.alloc([]u8, ps.argv.len);
+        var argv_i: usize = 0;
+        errdefer {
+            for (argv_owned[0..argv_i]) |item| self.allocator.free(item);
+            self.allocator.free(argv_owned);
+        }
+        for (ps.argv) |arg| {
+            argv_owned[argv_i] = try self.allocator.dupe(u8, arg);
+            argv_i += 1;
+        }
+
+        var env_owned = try self.allocator.alloc([]u8, ps.env.len);
+        var env_i: usize = 0;
+        errdefer {
+            for (env_owned[0..env_i]) |item| self.allocator.free(item);
+            self.allocator.free(env_owned);
+        }
+        for (ps.env) |e| {
+            env_owned[env_i] = try self.allocator.dupe(u8, e);
+            env_i += 1;
+        }
+
+        const log_path_owned = try self.allocator.dupe(u8, ps.log_path);
+        errdefer self.allocator.free(log_path_owned);
+
+        const last_error_owned: ?[]u8 = if (ps.last_error) |le|
+            try self.allocator.dupe(u8, le)
+        else
+            null;
+        errdefer if (last_error_owned) |le| self.allocator.free(le);
+
+        return .{
+            .id = ps.id,
+            .name = name_owned,
+            .custom_name = ps.custom_name,
+            .cmd_display = cmd_owned,
+            .cwd = cwd_owned,
+            .argv = argv_owned,
+            .env = env_owned,
+            .log_path = log_path_owned,
+            .status = restored_status,
+            .pid = 0,
+            .exit_code = ps.exit_code,
+            .started_at = ps.started_at,
+            .stopped_at = stopped_at,
+            .stopping = false,
+            .last_error = last_error_owned,
+        };
+    }
+
     fn reapChildren(self: *Daemon) void {
         var any_changed = false;
         while (true) {
@@ -367,6 +597,7 @@ pub const Daemon = struct {
         }
         if (any_changed) {
             self.last_metrics_ns = 0;
+            self.saveState();
             self.bumpStateRev();
         }
     }
@@ -500,6 +731,7 @@ pub const Daemon = struct {
             if (targets.items.len > 0) {
                 self.stopServices(targets.items);
                 self.last_metrics_ns = 0;
+                self.saveState();
                 self.bumpStateRev();
             }
             try protocol.writeJsonLine(stream, a, protocol.ActionResponse{
@@ -761,6 +993,7 @@ pub const Daemon = struct {
         owns_svc = false;
         self.next_id += 1;
         self.last_metrics_ns = 0;
+        self.saveState();
         self.bumpStateRev();
 
         const stored = &self.services.items[self.services.items.len - 1];
@@ -827,6 +1060,7 @@ pub const Daemon = struct {
 
         if (removed > 0) {
             self.last_metrics_ns = 0;
+            self.saveState();
             self.bumpStateRev();
         }
 
@@ -874,6 +1108,7 @@ pub const Daemon = struct {
                     var single = [_]*ManagedService{svc};
                     self.stopServices(&single);
                     self.last_metrics_ns = 0;
+                    self.saveState();
                     self.bumpStateRev();
                 }
                 try protocol.writeJsonLine(stream, a, protocol.ActionResponse{
@@ -892,6 +1127,7 @@ pub const Daemon = struct {
                 var detail_err: ?[]const u8 = null;
                 self.spawnService(a, svc, true, &detail_err) catch |err| {
                     self.last_metrics_ns = 0;
+                    self.saveState();
                     self.bumpStateRev();
                     const msg = detail_err orelse try std.fmt.allocPrint(a, "重启失败: {s}", .{@errorName(err)});
                     try protocol.writeJsonLine(stream, a, protocol.ActionResponse{
@@ -901,6 +1137,7 @@ pub const Daemon = struct {
                     return;
                 };
                 self.last_metrics_ns = 0;
+                self.saveState();
                 self.bumpStateRev();
                 try protocol.writeJsonLine(stream, a, protocol.ActionResponse{
                     .ok = true,
@@ -923,6 +1160,7 @@ pub const Daemon = struct {
                         return;
                     };
                     self.last_metrics_ns = 0;
+                    self.saveState();
                     self.bumpStateRev();
                 }
                 try protocol.writeJsonLine(stream, a, protocol.ActionResponse{
@@ -944,6 +1182,7 @@ pub const Daemon = struct {
                 const resp_name = try a.dupe(u8, svc.name);
                 svc.deinit(self.allocator);
                 self.last_metrics_ns = 0;
+                self.saveState();
                 self.bumpStateRev();
                 try protocol.writeJsonLine(stream, a, protocol.ActionResponse{
                     .ok = true,
@@ -1509,6 +1748,7 @@ test "Daemon.findServiceIndex handles id, exact name, substring, and ambiguity" 
         .allocator = allocator,
         .services = std.ArrayList(ManagedService).init(allocator),
         .logs_dir = try allocator.dupe(u8, "/tmp"),
+        .state_path = try allocator.dupe(u8, ""),
         .sock_path = try allocator.dupe(u8, "/tmp/test-nonexistent.sock"),
         .lock_path = try allocator.dupe(u8, "/tmp/test-nonexistent.lock"),
         .state_rev_path = try allocator.dupe(u8, "/tmp/test-nonexistent.rev"),
@@ -1601,4 +1841,165 @@ test "Daemon.getPeerUid reads current process uid over Unix socketpair" {
 
     const uid = Daemon.getPeerUid(fds[0]) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(std.os.linux.getuid(), uid);
+}
+
+test "Daemon.saveState and loadState persist services, convert running to stopped without auto-start, and preserve next_id" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const base = try tmp.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(base);
+
+    const state_file = try std.fmt.allocPrint(allocator, "{s}/state/services.json", .{base});
+    defer allocator.free(state_file);
+
+    // 1. Populate daemon with a running service and a crashed service (with special JSON chars & UTF-8)
+    {
+        var d = Daemon{
+            .allocator = allocator,
+            .services = std.ArrayList(ManagedService).init(allocator),
+            .next_id = 7,
+            .logs_dir = try allocator.dupe(u8, base),
+            .state_path = try allocator.dupe(u8, state_file),
+            .sock_path = try allocator.dupe(u8, "/tmp/test-persist.sock"),
+            .lock_path = try allocator.dupe(u8, "/tmp/test-persist.lock"),
+            .state_rev_path = try allocator.dupe(u8, "/tmp/test-persist.rev"),
+        };
+        defer d.deinit();
+
+        var argv1 = try allocator.alloc([]u8, 2);
+        argv1[0] = try allocator.dupe(u8, "python3");
+        argv1[1] = try allocator.dupe(u8, "-c \"print('hi')\"");
+        var env1 = try allocator.alloc([]u8, 1);
+        env1[0] = try allocator.dupe(u8, "FOO=bar\\baz");
+
+        try d.services.append(.{
+            .id = 2,
+            .name = try allocator.dupe(u8, "前端 \"Dev\" 服务"),
+            .custom_name = true,
+            .cmd_display = try allocator.dupe(u8, "python3 -c \"print('hi')\""),
+            .cwd = try allocator.dupe(u8, "/tmp/my \"dir\""),
+            .argv = argv1,
+            .env = env1,
+            .log_path = try allocator.dupe(u8, "/tmp/2.log"),
+            .status = .running,
+            .pid = 0, // keep 0 in test so deinit doesn't try to kill a fake pid
+            .started_at = 1700000000,
+        });
+
+        var argv2 = try allocator.alloc([]u8, 1);
+        argv2[0] = try allocator.dupe(u8, "/bin/false");
+        try d.services.append(.{
+            .id = 5,
+            .name = try allocator.dupe(u8, "worker"),
+            .custom_name = false,
+            .cmd_display = try allocator.dupe(u8, "/bin/false"),
+            .cwd = try allocator.dupe(u8, "/tmp"),
+            .argv = argv2,
+            .env = try allocator.alloc([]u8, 0),
+            .log_path = try allocator.dupe(u8, "/tmp/5.log"),
+            .status = .crashed,
+            .exit_code = 1,
+            .started_at = 1700000010,
+            .stopped_at = 1700000020,
+            .last_error = try allocator.dupe(u8, "Error: \"boom\""),
+        });
+
+        d.saveState();
+
+        // Verify file permissions are 0600
+        const f = try std.fs.openFileAbsolute(state_file, .{});
+        defer f.close();
+        const st = try f.stat();
+        try std.testing.expectEqual(@as(std.fs.File.Mode, 0o600), st.mode & 0o777);
+    }
+
+    // 2. Load into a fresh Daemon and verify restoration
+    {
+        var d2 = Daemon{
+            .allocator = allocator,
+            .services = std.ArrayList(ManagedService).init(allocator),
+            .logs_dir = try allocator.dupe(u8, base),
+            .state_path = try allocator.dupe(u8, state_file),
+            .sock_path = try allocator.dupe(u8, "/tmp/test-persist2.sock"),
+            .lock_path = try allocator.dupe(u8, "/tmp/test-persist2.lock"),
+            .state_rev_path = try allocator.dupe(u8, "/tmp/test-persist2.rev"),
+        };
+        defer d2.deinit();
+
+        d2.loadState();
+
+        try std.testing.expectEqual(@as(u32, 7), d2.next_id);
+        try std.testing.expectEqual(@as(usize, 2), d2.services.items.len);
+
+        const s0 = d2.services.items[0];
+        try std.testing.expectEqual(@as(u32, 2), s0.id);
+        try std.testing.expectEqualStrings("前端 \"Dev\" 服务", s0.name);
+        try std.testing.expect(s0.custom_name);
+        try std.testing.expectEqual(Status.stopped, s0.status);
+        try std.testing.expectEqual(@as(i32, 0), s0.pid);
+        try std.testing.expectEqualStrings("/tmp/my \"dir\"", s0.cwd);
+        try std.testing.expectEqual(@as(usize, 2), s0.argv.len);
+        try std.testing.expectEqualStrings("-c \"print('hi')\"", s0.argv[1]);
+        try std.testing.expectEqual(@as(usize, 1), s0.env.len);
+        try std.testing.expectEqualStrings("FOO=bar\\baz", s0.env[0]);
+
+        const s1 = d2.services.items[1];
+        try std.testing.expectEqual(@as(u32, 5), s1.id);
+        try std.testing.expectEqual(Status.crashed, s1.status);
+        try std.testing.expectEqual(@as(?i32, 1), s1.exit_code);
+        try std.testing.expectEqualStrings("Error: \"boom\"", s1.last_error.?);
+    }
+}
+
+test "Daemon.loadState degrades gracefully on missing or corrupted state file" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const base = try tmp.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(base);
+
+    const missing_path = try std.fmt.allocPrint(allocator, "{s}/does-not-exist.json", .{base});
+    defer allocator.free(missing_path);
+
+    {
+        var d = Daemon{
+            .allocator = allocator,
+            .services = std.ArrayList(ManagedService).init(allocator),
+            .logs_dir = try allocator.dupe(u8, base),
+            .state_path = try allocator.dupe(u8, missing_path),
+            .sock_path = try allocator.dupe(u8, "/tmp/test-missing.sock"),
+            .lock_path = try allocator.dupe(u8, "/tmp/test-missing.lock"),
+            .state_rev_path = try allocator.dupe(u8, "/tmp/test-missing.rev"),
+        };
+        defer d.deinit();
+        d.loadState();
+        try std.testing.expectEqual(@as(usize, 0), d.services.items.len);
+        try std.testing.expectEqual(@as(u32, 1), d.next_id);
+    }
+
+    const corrupt_path = try std.fmt.allocPrint(allocator, "{s}/corrupt.json", .{base});
+    defer allocator.free(corrupt_path);
+    {
+        const f = try std.fs.createFileAbsolute(corrupt_path, .{});
+        defer f.close();
+        try f.writeAll("{not valid json!!!");
+    }
+    {
+        var d = Daemon{
+            .allocator = allocator,
+            .services = std.ArrayList(ManagedService).init(allocator),
+            .logs_dir = try allocator.dupe(u8, base),
+            .state_path = try allocator.dupe(u8, corrupt_path),
+            .sock_path = try allocator.dupe(u8, "/tmp/test-corrupt.sock"),
+            .lock_path = try allocator.dupe(u8, "/tmp/test-corrupt.lock"),
+            .state_rev_path = try allocator.dupe(u8, "/tmp/test-corrupt.rev"),
+        };
+        defer d.deinit();
+        d.loadState();
+        try std.testing.expectEqual(@as(usize, 0), d.services.items.len);
+        try std.testing.expectEqual(@as(u32, 1), d.next_id);
+    }
 }

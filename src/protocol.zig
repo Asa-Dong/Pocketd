@@ -34,20 +34,30 @@ pub fn getStateRevPath(allocator: std.mem.Allocator) ![]u8 {
     return std.fmt.allocPrint(allocator, "{s}/state.rev", .{dir});
 }
 
-pub fn getLogsDir(allocator: std.mem.Allocator) ![]u8 {
+pub fn getStateDir(allocator: std.mem.Allocator) ![]u8 {
     if (std.posix.getenv("XDG_STATE_HOME")) |state_home| {
         if (state_home.len > 0) {
-            return std.fmt.allocPrint(allocator, "{s}/pocketd/logs", .{state_home});
+            return std.fmt.allocPrint(allocator, "{s}/pocketd", .{state_home});
         }
     }
     if (std.posix.getenv("HOME")) |home| {
         if (home.len > 0) {
-            return std.fmt.allocPrint(allocator, "{s}/.local/state/pocketd/logs", .{home});
+            return std.fmt.allocPrint(allocator, "{s}/.local/state/pocketd", .{home});
         }
     }
-    const dir = try getRuntimeDir(allocator);
+    return getRuntimeDir(allocator);
+}
+
+pub fn getLogsDir(allocator: std.mem.Allocator) ![]u8 {
+    const dir = try getStateDir(allocator);
     defer allocator.free(dir);
     return std.fmt.allocPrint(allocator, "{s}/logs", .{dir});
+}
+
+pub fn getServicesStatePath(allocator: std.mem.Allocator) ![]u8 {
+    const dir = try getStateDir(allocator);
+    defer allocator.free(dir);
+    return std.fmt.allocPrint(allocator, "{s}/services.json", .{dir});
 }
 
 /// Ensures an absolute directory path exists (creating intermediate parents if needed)
