@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <g fill="#bebebe">
+    <!-- Top-left solid rounded tile -->
+    <rect x="1.5" y="1.5" width="5.75" height="5.75" rx="1.6"/>
+    <!-- Top-right hollow ring (evenodd cutout) -->
+    <path fill-rule="evenodd" d="M11.625 1.5a2.875 2.875 0 1 0 0 5.75 2.875 2.875 0 1 0 0-5.75zm0 1.45a1.425 1.425 0 1 1 0 2.85 1.425 1.425 0 1 1 0-2.85z"/>
+    <!-- Bottom-left hollow rounded square (evenodd cutout) -->
+    <path fill-rule="evenodd" d="M3.1 8.75h2.55a1.6 1.6 0 0 1 1.6 1.6v2.55a1.6 1.6 0 0 1-1.6 1.6H3.1a1.6 1.6 0 0 1-1.6-1.6v-2.55a1.6 1.6 0 0 1 1.6-1.6zm.45 1.45a.6.6 0 0 0-.6.6v1.65a.6.6 0 0 0 .6.6H5.2a.6.6 0 0 0 .6-.6V10.8a.6.6 0 0 0-.6-.6z"/>
+    <!-- Bottom-right solid rounded tile -->
+    <rect x="8.75" y="8.75" width="5.75" height="5.75" rx="1.6" fill-opacity="0.88"/>
+  </g>
+</svg>

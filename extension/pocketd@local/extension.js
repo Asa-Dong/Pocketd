@@ -13,6 +13,8 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 const HOME_DIR = GLib.get_home_dir() || '';
 const MAX_HISTORY_POINTS = 24;
+const INLINE_PORTS_BUDGET_PX = 184;
+const EXPANDED_PORTS_PER_ROW = 4;
 const OPEN_POLL_MS = 2500;
 const CONFIRM_TIMEOUT_MS = 3000;
 const MONITOR_DEBOUNCE_MS = 120;
@@ -81,34 +83,51 @@ function formatUptime(sec) {
     return `${s}s`;
 }
 
+function formatStoppedAgo(stoppedAtSec) {
+    if (!stoppedAtSec || stoppedAtSec <= 0) return '';
+    const diff = Math.max(0, Math.floor(Date.now() / 1000) - stoppedAtSec);
+    if (diff < 60) return '刚刚';
+    if (diff < 3600) return `${Math.floor(diff / 60)}m 前`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)}h 前`;
+    return `${Math.floor(diff / 86400)}d 前`;
+}
+
+function estimatePortChipWidth(port) {
+    return 24 + String(port).length * 6.5;
+}
+
 function formatExtraInfo(svc) {
     const parts = [];
-
-    if (svc.custom_name) {
-        const shortCmd = shortenHome((svc.cmd || '').trim());
-        if (shortCmd) parts.push(shortCmd);
-    }
+    const shortCwd = shortenHome((svc.cwd || '').trim());
 
     if (svc.status === 'running') {
         parts.push(formatUptime(svc.uptime_sec));
+        if (svc.custom_name) {
+            const shortCmd = shortenHome((svc.cmd || '').trim());
+            if (shortCmd) parts.push(shortCmd);
+        }
         if ((svc.proc_count || 0) > 1) {
             parts.push(`${svc.proc_count} 进程`);
         }
+        if (svc.pid > 0) {
+            parts.push(`PID ${svc.pid}`);
+        }
     } else if (svc.status === 'crashed') {
-        parts.push(`异常退出 (${svc.exit_code ?? '?'})`);
+        parts.push(`异常 (${svc.exit_code ?? '?'})`);
+        const ago = formatStoppedAgo(svc.stopped_at);
+        if (ago) parts.push(ago);
     } else if (svc.status === 'exited') {
         parts.push(`已完成 (${svc.exit_code ?? 0})`);
+        const ago = formatStoppedAgo(svc.stopped_at);
+        if (ago) parts.push(ago);
     } else {
         parts.push('已停止');
+        const ago = formatStoppedAgo(svc.stopped_at);
+        if (ago) parts.push(ago);
     }
 
-    const shortCwd = shortenHome((svc.cwd || '').trim());
     if (shortCwd) {
         parts.push(shortCwd);
-    }
-
-    if (svc.status === 'running' && svc.pid > 0) {
-        parts.push(`PID ${svc.pid}`);
     }
 
     return parts.join(' · ');
@@ -365,8 +384,8 @@ function traceSmoothCurve(cr, pts, minY, maxY) {
 }
 
 function drawMiniSparkline(cr, values, maxVal, w, h, rgb, inactive) {
-    const padTop = 3;
-    const padBottom = 3;
+    const padTop = 2;
+    const padBottom = 2;
     const padX = 2;
     const usableH = Math.max(1, h - padTop - padBottom);
     const usableW = Math.max(1, w - padX * 2);
@@ -436,8 +455,15 @@ function drawMiniSparkline(cr, values, maxVal, w, h, rgb, inactive) {
 
 const PocketdIndicator = GObject.registerClass(
 class PocketdIndicator extends PanelMenu.Button {
-    _init() {
+    _init(extensionPath) {
         super._init(0.5, 'Pocketd');
+
+        this._extensionPath = extensionPath || '';
+        const iconPath = this._extensionPath ? `${this._extensionPath}/icons/pocketd-symbolic.svg` : '';
+        const iconFile = iconPath ? Gio.File.new_for_path(iconPath) : null;
+        this._brandIcon = (iconFile && iconFile.query_exists(null))
+            ? new Gio.FileIcon({file: iconFile})
+            : null;
 
         this._destroyed = false;
         this._cancellable = new Gio.Cancellable();
@@ -464,21 +490,30 @@ class PocketdIndicator extends PanelMenu.Button {
         this._parentMonitor = null;
         this._parentMonitorChangedId = 0;
 
-        // Taskbar button layout: icon + badge
-        this._panelBox = new St.BoxLayout({
+        // Taskbar button layout: icon + overlaid corner badge
+        this._panelBox = new St.Widget({
             style_class: 'pocketd-panel-box',
+            layout_manager: new Clutter.BinLayout(),
             y_align: Clutter.ActorAlign.CENTER,
         });
 
         this._panelIcon = new St.Icon({
-            icon_name: 'utilities-terminal-symbolic',
+            ...(this._brandIcon ? {gicon: this._brandIcon} : {icon_name: 'utilities-terminal-symbolic'}),
             style_class: 'system-status-icon pocketd-panel-icon',
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+            x_expand: true,
+            y_expand: true,
         });
 
         this._panelBadge = new St.Label({
-            text: '0',
+            text: '',
             style_class: 'pocketd-panel-badge',
-            y_align: Clutter.ActorAlign.CENTER,
+            x_align: Clutter.ActorAlign.END,
+            y_align: Clutter.ActorAlign.END,
+            x_expand: true,
+            y_expand: true,
+            visible: false,
         });
 
         this._panelBox.add_child(this._panelIcon);
@@ -524,15 +559,16 @@ class PocketdIndicator extends PanelMenu.Button {
             visible: false,
         });
 
-        titleBox.add_child(title);
-        titleBox.add_child(this._countLabel);
-
-        this._gpuStatus = new St.Label({
+        this._crashedLabel = new St.Label({
             text: '',
-            style_class: 'pocketd-gpu-status',
+            style_class: 'pocketd-subtitle-crashed',
             y_align: Clutter.ActorAlign.CENTER,
             visible: false,
         });
+
+        titleBox.add_child(title);
+        titleBox.add_child(this._countLabel);
+        titleBox.add_child(this._crashedLabel);
 
         this._cleanBtn = new St.Button({
             label: '清理',
@@ -542,6 +578,12 @@ class PocketdIndicator extends PanelMenu.Button {
         });
         this._cleanBtn.connect('clicked', () => {
             this._handleCleanClick();
+        });
+
+        this._headerSep = new St.Widget({
+            style_class: 'pocketd-header-sep',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
         });
 
         this._stopAllBtn = new St.Button({
@@ -555,14 +597,10 @@ class PocketdIndicator extends PanelMenu.Button {
         });
 
         header.add_child(titleBox);
-        header.add_child(this._gpuStatus);
         header.add_child(this._cleanBtn);
+        header.add_child(this._headerSep);
         header.add_child(this._stopAllBtn);
         this._container.add_child(header);
-        this._container.add_child(new St.Widget({
-            style_class: 'pocketd-header-divider',
-            x_expand: true,
-        }));
 
         // Inline error / warning banner (for timeouts, terminal missing, action errors)
         this._errorBanner = new St.Label({
@@ -889,7 +927,6 @@ class PocketdIndicator extends PanelMenu.Button {
             this._cleanBusy = false;
             if (!this._destroyed) {
                 this._cleanBtn.reactive = true;
-                this._cleanBtn.label = '清理';
                 this._refresh(this.menu.isOpen);
             }
         }
@@ -898,7 +935,6 @@ class PocketdIndicator extends PanelMenu.Button {
     async _runRowAction(ctrl, payload, pendingLabel) {
         if (this._destroyed || ctrl.pendingAction) return;
         this._disarmRemoveConfirm(ctrl);
-        ctrl.hoverHint = null;
         ctrl.pendingAction = pendingLabel;
         this._applyRowBusyState(ctrl, true);
         this._updateRowExtraDisplay(ctrl);
@@ -928,7 +964,13 @@ class PocketdIndicator extends PanelMenu.Button {
     }
 
     _applyRowBusyState(ctrl, busy) {
-        const btns = [ctrl.logsBtn, ctrl.restartBtn, ctrl.toggleBtn, ctrl.removeBtn];
+        const btns = [
+            ctrl.logsBtn,
+            ctrl.restartBtn,
+            ctrl.toggleBtn,
+            ctrl.removeBtn,
+            ctrl.removeConfirmBtn,
+        ];
         for (const b of btns) {
             if (!b) continue;
             b.reactive = !busy;
@@ -967,7 +1009,8 @@ class PocketdIndicator extends PanelMenu.Button {
                 this._hideErrorBanner('connection');
                 this._updateBadge(0, 0);
                 this._countLabel.visible = false;
-                this._gpuStatus.visible = false;
+                this._crashedLabel.visible = false;
+                this._headerSep.visible = false;
                 this._cleanBtn.visible = false;
                 this._stopAllBtn.visible = false;
                 this._showEmptyState();
@@ -1023,13 +1066,16 @@ class PocketdIndicator extends PanelMenu.Button {
         this._panelBadge.remove_style_class_name('running');
         this._panelBadge.remove_style_class_name('crashed');
         if (crashed > 0) {
-            this._panelBadge.text = running > 0 ? `${running} !${crashed}` : `!${crashed}`;
+            this._panelBadge.text = `!${crashed}`;
             this._panelBadge.add_style_class_name('crashed');
-        } else {
+            this._panelBadge.visible = true;
+        } else if (running > 0) {
             this._panelBadge.text = `${running}`;
-            if (running > 0) {
-                this._panelBadge.add_style_class_name('running');
-            }
+            this._panelBadge.add_style_class_name('running');
+            this._panelBadge.visible = true;
+        } else {
+            this._panelBadge.text = '';
+            this._panelBadge.visible = false;
         }
     }
 
@@ -1054,6 +1100,12 @@ class PocketdIndicator extends PanelMenu.Button {
             x_expand: true,
         });
 
+        const emptyIcon = new St.Icon({
+            ...(this._brandIcon ? {gicon: this._brandIcon} : {icon_name: 'utilities-terminal-symbolic'}),
+            style_class: 'pocketd-empty-icon',
+            x_align: Clutter.ActorAlign.CENTER,
+        });
+
         const emptyTitle = new St.Label({
             text: '暂无托管服务',
             style_class: 'pocketd-empty-title',
@@ -1066,6 +1118,7 @@ class PocketdIndicator extends PanelMenu.Button {
             x_expand: true,
         });
 
+        box.add_child(emptyIcon);
         box.add_child(emptyTitle);
         box.add_child(emptyHint);
         this._emptyBox = box;
@@ -1084,35 +1137,34 @@ class PocketdIndicator extends PanelMenu.Button {
     _renderPopup(data) {
         const services = Array.isArray(data.services) ? data.services : [];
         const running = data.running_count || 0;
+        const crashed = data.crashed_count || 0;
         const cleanableCount = services.filter(s => s.status === 'stopped' || s.status === 'exited').length;
 
         if (services.length > 0) {
-            this._countLabel.text = `${running}/${services.length} 运行中`;
+            this._countLabel.text = running > 0 ? `${running} 运行` : `0/${services.length} 运行`;
             this._countLabel.visible = true;
         } else {
             this._countLabel.visible = false;
         }
 
-        const gpuState = data.gpu_state || 'unavailable';
-        this._gpuStatus.remove_style_class_name('active');
-        this._gpuStatus.remove_style_class_name('sleeping');
-        if (gpuState === 'sleeping') {
-            this._gpuStatus.text = '☾ GPU 休眠';
-            this._gpuStatus.add_style_class_name('sleeping');
-            this._gpuStatus.visible = true;
-        } else if (gpuState === 'active') {
-            this._gpuStatus.text = '● GPU 活跃';
-            this._gpuStatus.add_style_class_name('active');
-            this._gpuStatus.visible = true;
+        if (crashed > 0) {
+            this._crashedLabel.text = `· ${crashed} 异常`;
+            this._crashedLabel.visible = true;
         } else {
-            this._gpuStatus.visible = false;
+            this._crashedLabel.visible = false;
         }
 
+        const gpuState = data.gpu_state || 'unavailable';
+
         this._cleanBtn.visible = cleanableCount > 0;
-        this._stopAllBtn.visible = running > 0;
-        if (running === 0) {
+        if (!this._cleanBusy && cleanableCount > 0) {
+            this._cleanBtn.label = `清理 ${cleanableCount}`;
+        }
+        this._stopAllBtn.visible = running >= 2;
+        if (running < 2) {
             this._disarmStopAllConfirm();
         }
+        this._headerSep.visible = cleanableCount > 0 && running >= 2;
 
         if (services.length === 0) {
             this._showEmptyState();
@@ -1172,17 +1224,16 @@ class PocketdIndicator extends PanelMenu.Button {
         }
         if (ctrl.removeConfirmArmed) {
             ctrl.removeConfirmArmed = false;
-            if (!this._destroyed && ctrl.removeBtn) {
-                ctrl.removeBtn.remove_style_class_name('confirming');
+            if (!this._destroyed) {
+                if (ctrl.removeConfirmBtn) ctrl.removeConfirmBtn.visible = false;
+                if (ctrl.removeBtn) ctrl.removeBtn.visible = true;
             }
-            this._updateRowExtraDisplay(ctrl);
         }
     }
 
     _updateRowExtraDisplay(ctrl) {
         if (this._destroyed || !ctrl || !ctrl.extraLbl) return;
         const isCrashed = ctrl.svc && ctrl.svc.status === 'crashed';
-        ctrl.extraLbl.remove_style_class_name('hint');
         ctrl.extraLbl.remove_style_class_name('crashed');
         ctrl.extraLbl.remove_style_class_name('exited');
         ctrl.extraLbl.remove_style_class_name('pending');
@@ -1190,12 +1241,6 @@ class PocketdIndicator extends PanelMenu.Button {
         if (ctrl.pendingAction) {
             ctrl.extraLbl.text = ctrl.pendingAction;
             ctrl.extraLbl.add_style_class_name('pending');
-        } else if (ctrl.removeConfirmArmed) {
-            ctrl.extraLbl.text = '再次点击确认移除服务并删除日志';
-            ctrl.extraLbl.add_style_class_name('crashed');
-        } else if (ctrl.hoverHint) {
-            ctrl.extraLbl.text = ctrl.hoverHint;
-            ctrl.extraLbl.add_style_class_name('hint');
         } else {
             ctrl.extraLbl.text = ctrl.defaultExtraText || '';
             if (isCrashed) {
@@ -1211,34 +1256,41 @@ class PocketdIndicator extends PanelMenu.Button {
             id: svc.id,
             svc,
             defaultExtraText: '',
-            hoverHint: null,
             pendingAction: null,
             removeConfirmArmed: false,
             removeConfirmTimerId: 0,
+            portsExpanded: false,
             lastPortsKey: '',
             lastStatus: null,
+            lastGpuState: 'unavailable',
+            lastSharedVramScale: 4096,
         };
 
-        const row = new St.BoxLayout({
-            style_class: 'pocketd-row',
+        const card = new St.BoxLayout({
+            style_class: 'pocketd-card stopped',
             x_expand: true,
         });
 
-        const idOutside = new St.Label({
-            text: `#${svc.id}`,
-            style_class: 'pocketd-row-id',
-            y_align: Clutter.ActorAlign.START,
+        const statusRail = new St.Widget({
+            style_class: 'pocketd-status-rail stopped',
+            y_expand: true,
         });
 
-        const body = new St.BoxLayout({
+        const content = new St.BoxLayout({
             vertical: true,
-            style_class: 'pocketd-body stopped',
+            style_class: 'pocketd-card-content',
             x_expand: true,
         });
 
         const topRow = new St.BoxLayout({
             style_class: 'pocketd-body-top',
             x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        const idBadge = new St.Label({
+            text: `#${svc.id}`,
+            style_class: 'pocketd-row-id',
             y_align: Clutter.ActorAlign.CENTER,
         });
 
@@ -1256,35 +1308,29 @@ class PocketdIndicator extends PanelMenu.Button {
         });
 
         const logsBtn = this._makeRowIconButton(
-            ctrl,
             'utilities-terminal-symbolic',
-            () => '查看实时日志',
+            '查看实时日志',
             '',
             () => {
                 const res = openLogsTerminal(ctrl.svc);
                 if (!res.ok) {
                     this._showErrorBanner(res.error);
+                } else {
+                    this.menu.close();
                 }
             },
         );
 
         const restartBtn = this._makeRowIconButton(
-            ctrl,
             'view-refresh-symbolic',
-            () => '重启服务',
+            '重启服务',
             '',
             () => this._runRowAction(ctrl, {cmd: 'restart', target: `${ctrl.id}`}, '重启中…'),
         );
 
-        const sep = new St.Widget({
-            style_class: 'pocketd-action-sep',
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-
         const toggleBtn = this._makeRowIconButton(
-            ctrl,
             'media-playback-stop-symbolic',
-            () => (ctrl.svc.status === 'running' ? '停止服务（保留记录）' : '重新启动服务'),
+            '停止服务（保留记录）',
             'danger',
             () => {
                 if (ctrl.svc.status === 'running') {
@@ -1295,56 +1341,121 @@ class PocketdIndicator extends PanelMenu.Button {
             },
         );
 
+        const actionSep = new St.Widget({
+            style_class: 'pocketd-action-sep',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
         const removeBtn = this._makeRowIconButton(
-            ctrl,
-            'window-close-symbolic',
-            () => (ctrl.removeConfirmArmed ? '再次点击确认移除' : '移除服务并删除日志'),
+            'user-trash-symbolic',
+            '移除服务并删除日志',
             'remove',
             () => {
-                if (ctrl.pendingAction) return;
-                if (!ctrl.removeConfirmArmed) {
-                    ctrl.removeConfirmArmed = true;
-                    removeBtn.add_style_class_name('confirming');
-                    this._updateRowExtraDisplay(ctrl);
-                    ctrl.removeConfirmTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, CONFIRM_TIMEOUT_MS, () => {
-                        ctrl.removeConfirmTimerId = 0;
-                        this._disarmRemoveConfirm(ctrl);
-                        return GLib.SOURCE_REMOVE;
-                    });
-                    return;
-                }
-                this._runRowAction(ctrl, {cmd: 'remove', target: `${ctrl.id}`}, '移除中…');
+                if (ctrl.pendingAction || ctrl.removeConfirmArmed) return;
+                ctrl.removeConfirmArmed = true;
+                removeBtn.visible = false;
+                removeConfirmBtn.visible = true;
+                ctrl.removeConfirmTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, CONFIRM_TIMEOUT_MS, () => {
+                    ctrl.removeConfirmTimerId = 0;
+                    this._disarmRemoveConfirm(ctrl);
+                    return GLib.SOURCE_REMOVE;
+                });
             },
         );
 
+        const removeConfirmBtn = new St.Button({
+            label: '确认删?',
+            style_class: 'pocketd-remove-confirm-btn',
+            accessible_name: '确认移除服务并删除日志',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        removeConfirmBtn.connect('clicked', () => {
+            if (ctrl.pendingAction) return;
+            this._runRowAction(ctrl, {cmd: 'remove', target: `${ctrl.id}`}, '移除中…');
+        });
+
         actions.add_child(logsBtn);
         actions.add_child(restartBtn);
-        actions.add_child(sep);
         actions.add_child(toggleBtn);
+        actions.add_child(actionSep);
         actions.add_child(removeBtn);
+        actions.add_child(removeConfirmBtn);
 
+        topRow.add_child(idBadge);
         topRow.add_child(titleLbl);
         topRow.add_child(actions);
+
+        const metaRow = new St.BoxLayout({
+            style_class: 'pocketd-meta-row',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
 
         const extraLbl = new St.Label({
             text: '',
             style_class: 'pocketd-extra',
             x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
         });
         extraLbl.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+
+        const inlinePortsBox = new St.BoxLayout({
+            style_class: 'pocketd-ports-inline',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+
+        metaRow.add_child(extraLbl);
+        metaRow.add_child(inlinePortsBox);
+
+        const overflowPortsBox = new St.BoxLayout({
+            style_class: 'pocketd-ports-overflow',
+            vertical: true,
+            x_expand: true,
+            visible: false,
+        });
+
+        const errorInner = new St.BoxLayout({
+            style_class: 'pocketd-error-box-inner',
+            x_expand: true,
+            x_align: Clutter.ActorAlign.FILL,
+        });
 
         const errorLbl = new St.Label({
             text: '',
             style_class: 'pocketd-last-error',
             x_expand: true,
-            visible: false,
+            y_align: Clutter.ActorAlign.START,
         });
-        errorLbl.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        errorLbl.clutter_text.line_wrap = true;
+        errorLbl.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
 
-        const portsBox = new St.BoxLayout({
-            style_class: 'pocketd-ports-row',
+        const errorHint = new St.Label({
+            text: '日志 ↗',
+            style_class: 'pocketd-error-hint',
+            y_align: Clutter.ActorAlign.START,
+        });
+
+        errorInner.add_child(errorLbl);
+        errorInner.add_child(errorHint);
+
+        const errorBtn = new St.Button({
+            style_class: 'pocketd-error-box',
+            accessible_name: '查看完整日志',
             x_expand: true,
+            x_align: Clutter.ActorAlign.FILL,
             visible: false,
+            child: errorInner,
+        });
+        errorBtn.connect('clicked', () => {
+            if (this._destroyed) return;
+            const res = openLogsTerminal(ctrl.svc);
+            if (!res.ok) {
+                this._showErrorBanner(res.error);
+            } else {
+                this.menu.close();
+            }
         });
 
         const chartsRow = new St.BoxLayout({
@@ -1364,27 +1475,31 @@ class PocketdIndicator extends PanelMenu.Button {
         chartsRow.add_child(ramChart.col);
         chartsRow.add_child(vramChart.col);
 
-        body.add_child(topRow);
-        body.add_child(extraLbl);
-        body.add_child(errorLbl);
-        body.add_child(portsBox);
-        body.add_child(chartsRow);
+        content.add_child(topRow);
+        content.add_child(metaRow);
+        content.add_child(overflowPortsBox);
+        content.add_child(errorBtn);
+        content.add_child(chartsRow);
 
-        row.add_child(idOutside);
-        row.add_child(body);
+        card.add_child(statusRail);
+        card.add_child(content);
 
         Object.assign(ctrl, {
-            row,
-            idOutside,
-            body,
+            row: card,
+            statusRail,
+            content,
+            idBadge,
             titleLbl,
             extraLbl,
+            inlinePortsBox,
+            overflowPortsBox,
+            errorBtn,
             errorLbl,
-            portsBox,
             logsBtn,
             restartBtn,
             toggleBtn,
             removeBtn,
+            removeConfirmBtn,
             chartsRow,
             charts: {
                 cpu: cpuChart,
@@ -1398,6 +1513,8 @@ class PocketdIndicator extends PanelMenu.Button {
 
     _updateServiceRow(ctrl, svc, gpuState, sharedVramScale) {
         ctrl.svc = svc;
+        ctrl.lastGpuState = gpuState;
+        ctrl.lastSharedVramScale = sharedVramScale;
         const isRunning = svc.status === 'running';
         const isCrashed = svc.status === 'crashed';
         const isExited = svc.status === 'exited';
@@ -1405,11 +1522,13 @@ class PocketdIndicator extends PanelMenu.Button {
         // Update card status style class (4 distinct states: running / crashed / exited / stopped)
         const nextStatus = isRunning ? 'running' : (isCrashed ? 'crashed' : (isExited ? 'exited' : 'stopped'));
         if (ctrl.lastStatus !== nextStatus) {
-            ctrl.body.remove_style_class_name('running');
-            ctrl.body.remove_style_class_name('crashed');
-            ctrl.body.remove_style_class_name('exited');
-            ctrl.body.remove_style_class_name('stopped');
-            ctrl.body.add_style_class_name(nextStatus);
+            for (const target of [ctrl.row, ctrl.statusRail, ctrl.idBadge]) {
+                target.remove_style_class_name('running');
+                target.remove_style_class_name('crashed');
+                target.remove_style_class_name('exited');
+                target.remove_style_class_name('stopped');
+                target.add_style_class_name(nextStatus);
+            }
             ctrl.lastStatus = nextStatus;
 
             // Update stop / start toggle button icon & style
@@ -1427,48 +1546,165 @@ class PocketdIndicator extends PanelMenu.Button {
             }
         }
 
+        ctrl.restartBtn.visible = isRunning;
+        if (isCrashed) {
+            ctrl.logsBtn.add_style_class_name('crashed-logs');
+        } else {
+            ctrl.logsBtn.remove_style_class_name('crashed-logs');
+        }
+        if (!isRunning && !isCrashed) {
+            ctrl.titleLbl.add_style_class_name('muted');
+        } else {
+            ctrl.titleLbl.remove_style_class_name('muted');
+        }
+
         // Update title & secondary metadata
         ctrl.titleLbl.text = getCardTitle(svc);
         ctrl.defaultExtraText = formatExtraInfo(svc);
         this._updateRowExtraDisplay(ctrl);
 
-        // Crashed error summary line
+        // Crashed clickable fault box
         if (isCrashed && svc.last_error) {
-            ctrl.errorLbl.text = `└ ${svc.last_error}`;
-            ctrl.errorLbl.visible = true;
+            const rawErr = `${svc.last_error}`.trim();
+            ctrl.errorLbl.text = rawErr.length > 140 ? `${rawErr.slice(0, 140)}…` : rawErr;
+            ctrl.errorBtn.visible = true;
         } else {
-            ctrl.errorLbl.visible = false;
+            ctrl.errorBtn.visible = false;
         }
 
-        // Clickable listening TCP port badges
-        const ports = isRunning && Array.isArray(svc.ports) ? svc.ports : [];
-        const portsKey = ports.join(',');
+        // Adaptive inline TCP port badges (collapse to +N only when overflowing inline budget)
+        const rawPorts = isRunning && Array.isArray(svc.ports) ? svc.ports : [];
+        const ports = Array.from(new Set(rawPorts.filter(p => Number.isInteger(p) && p > 0 && p <= 65535)))
+            .sort((a, b) => a - b);
+
+        let totalPortsW = 0;
+        for (let i = 0; i < ports.length; i++) {
+            totalPortsW += estimatePortChipWidth(ports[i]) + (i > 0 ? 4 : 0);
+        }
+        const fitsInline = totalPortsW <= INLINE_PORTS_BUDGET_PX;
+        if (fitsInline) {
+            ctrl.portsExpanded = false;
+        }
+
+        const portsKey = `${ports.join(',')}|${fitsInline ? 1 : 0}|${ctrl.portsExpanded ? 1 : 0}`;
         if (portsKey !== ctrl.lastPortsKey) {
             ctrl.lastPortsKey = portsKey;
-            ctrl.portsBox.destroy_all_children();
+            ctrl.inlinePortsBox.destroy_all_children();
+            ctrl.overflowPortsBox.destroy_all_children();
+
             if (ports.length > 0) {
-                for (const port of ports) {
-                    const portBtn = new St.Button({
-                        label: `:${port}`,
-                        style_class: 'pocketd-port-badge',
+                const makePortBtn = (port) => {
+                    const url = `http://localhost:${port}`;
+                    const contentBox = new St.BoxLayout({
+                        style_class: 'pocketd-port-badge-inner',
                         y_align: Clutter.ActorAlign.CENTER,
                     });
+                    contentBox.add_child(new St.Label({
+                        text: `:${port}`,
+                        style_class: 'pocketd-port-text',
+                        y_align: Clutter.ActorAlign.CENTER,
+                    }));
+                    contentBox.add_child(new St.Label({
+                        text: '↗',
+                        style_class: 'pocketd-port-arrow',
+                        y_align: Clutter.ActorAlign.CENTER,
+                    }));
+
+                    const portBtn = new St.Button({
+                        style_class: 'pocketd-port-badge',
+                        accessible_name: `在浏览器打开 ${url}`,
+                        track_hover: true,
+                        y_align: Clutter.ActorAlign.CENTER,
+                        child: contentBox,
+                    });
                     portBtn.connect('clicked', () => {
+                        if (this._destroyed) return;
                         try {
-                            Gio.AppInfo.launch_default_for_uri(`http://localhost:${port}`, null);
+                            Gio.AppInfo.launch_default_for_uri(url, null);
+                            this.menu.close();
                         } catch (e) {
-                            this._showErrorBanner(`无法打开 http://localhost:${port}: ${e.message || e}`);
+                            this._showErrorBanner(`无法打开 ${url}: ${e.message || e}`);
                         }
                     });
-                    ctrl.portsBox.add_child(portBtn);
+                    return portBtn;
+                };
+
+                if (fitsInline) {
+                    for (const port of ports) {
+                        ctrl.inlinePortsBox.add_child(makePortBtn(port));
+                    }
+                    ctrl.inlinePortsBox.visible = true;
+                    ctrl.overflowPortsBox.visible = false;
+                } else if (!ctrl.portsExpanded) {
+                    const budget = INLINE_PORTS_BUDGET_PX - 32;
+                    let used = 0;
+                    let fitCount = 0;
+                    for (const port of ports) {
+                        const chipW = estimatePortChipWidth(port) + (fitCount > 0 ? 4 : 0);
+                        if (fitCount === 0 || used + chipW <= budget) {
+                            used += chipW;
+                            fitCount++;
+                        } else {
+                            break;
+                        }
+                    }
+
+                    for (const port of ports.slice(0, fitCount)) {
+                        ctrl.inlinePortsBox.add_child(makePortBtn(port));
+                    }
+                    const hiddenCount = ports.length - fitCount;
+                    const moreBtn = new St.Button({
+                        label: `+${hiddenCount}`,
+                        style_class: 'pocketd-port-more',
+                        accessible_name: `展开全部 ${ports.length} 个端口`,
+                        track_hover: true,
+                        y_align: Clutter.ActorAlign.CENTER,
+                    });
+                    moreBtn.connect('clicked', () => {
+                        if (this._destroyed) return;
+                        ctrl.portsExpanded = true;
+                        ctrl.lastPortsKey = null;
+                        this._updateServiceRow(ctrl, ctrl.svc, ctrl.lastGpuState, ctrl.lastSharedVramScale);
+                    });
+                    ctrl.inlinePortsBox.add_child(moreBtn);
+                    ctrl.inlinePortsBox.visible = true;
+                    ctrl.overflowPortsBox.visible = false;
+                } else {
+                    const collapseBtn = new St.Button({
+                        label: '收起',
+                        style_class: 'pocketd-port-more',
+                        accessible_name: '收起多余端口',
+                        track_hover: true,
+                        y_align: Clutter.ActorAlign.CENTER,
+                    });
+                    collapseBtn.connect('clicked', () => {
+                        if (this._destroyed) return;
+                        ctrl.portsExpanded = false;
+                        ctrl.lastPortsKey = null;
+                        this._updateServiceRow(ctrl, ctrl.svc, ctrl.lastGpuState, ctrl.lastSharedVramScale);
+                    });
+                    ctrl.inlinePortsBox.add_child(collapseBtn);
+                    ctrl.inlinePortsBox.visible = true;
+
+                    const allChips = ports.map(makePortBtn);
+                    for (let i = 0; i < allChips.length; i += EXPANDED_PORTS_PER_ROW) {
+                        const line = new St.BoxLayout({
+                            style_class: 'pocketd-ports-line',
+                        });
+                        for (const chip of allChips.slice(i, i + EXPANDED_PORTS_PER_ROW)) {
+                            line.add_child(chip);
+                        }
+                        ctrl.overflowPortsBox.add_child(line);
+                    }
+                    ctrl.overflowPortsBox.visible = true;
                 }
-                ctrl.portsBox.visible = true;
             } else {
-                ctrl.portsBox.visible = false;
+                ctrl.inlinePortsBox.visible = false;
+                ctrl.overflowPortsBox.visible = false;
             }
         }
 
-        // Sparklines (in-place update + queue_repaint)
+        // Sparklines (4 metrics in one row; RAM & VRAM scaled to hardware totals)
         if (isRunning) {
             const history = (this._history.get(svc.id) || [{
                 cpu: Math.max(0, Number(svc.cpu_pct) || 0),
@@ -1483,16 +1719,20 @@ class PocketdIndicator extends PanelMenu.Button {
             const vramVals = history.map(p => p.vram);
 
             const cpuMax = Math.max(100, ...cpuVals);
-            const ramPeak = Math.max(0, ...ramVals);
-            const ramScale = Math.min(SYSTEM_TOTAL_RAM_MB, Math.max(256, ramPeak * 1.35));
+            const ramScale = SYSTEM_TOTAL_RAM_MB;
 
+            const gpuAvailable = gpuState !== 'unavailable';
             const gpuSleeping = gpuState === 'sleeping';
             const gpuInactive = gpuState !== 'active';
             const gpuVal = svc.gpu_pct || 0;
             const vramVal = svc.vram_mb || 0;
 
+            ctrl.charts.gpu.col.visible = gpuAvailable;
+            ctrl.charts.vram.col.visible = gpuAvailable;
+
             const gpuText = gpuSleeping ? '休眠' : (gpuInactive ? '-' : `${gpuVal}%`);
             const vramText = gpuInactive ? '-' : formatCompactMemory(vramVal);
+            const vramRatio = (!gpuInactive && sharedVramScale > 0) ? (vramVal / sharedVramScale) : 0;
 
             this._updateMiniMetricChart(
                 ctrl.charts.cpu,
@@ -1500,7 +1740,7 @@ class PocketdIndicator extends PanelMenu.Button {
                 cpuVals,
                 cpuMax,
                 false,
-                (svc.cpu_pct || 0) <= 0,
+                (svc.cpu_pct || 0) <= 0 ? 'muted' : null,
             );
             this._updateMiniMetricChart(
                 ctrl.charts.gpu,
@@ -1508,7 +1748,7 @@ class PocketdIndicator extends PanelMenu.Button {
                 gpuInactive ? [0] : gpuVals,
                 100,
                 gpuInactive,
-                gpuInactive || gpuVal <= 0,
+                (gpuInactive || gpuVal <= 0) ? 'muted' : 'gpu-active',
             );
             this._updateMiniMetricChart(
                 ctrl.charts.ram,
@@ -1516,7 +1756,7 @@ class PocketdIndicator extends PanelMenu.Button {
                 ramVals,
                 ramScale,
                 false,
-                !svc.ram_mb || svc.ram_mb <= 0,
+                (!svc.ram_mb || svc.ram_mb <= 0) ? 'muted' : null,
             );
             this._updateMiniMetricChart(
                 ctrl.charts.vram,
@@ -1524,7 +1764,7 @@ class PocketdIndicator extends PanelMenu.Button {
                 gpuInactive ? [0] : vramVals,
                 sharedVramScale,
                 gpuInactive,
-                gpuInactive || vramVal <= 0,
+                (gpuInactive || vramVal <= 0) ? 'muted' : (vramRatio >= 0.90 ? 'crit' : 'warn'),
             );
 
             ctrl.chartsRow.visible = true;
@@ -1549,6 +1789,7 @@ class PocketdIndicator extends PanelMenu.Button {
         hdr.add_child(new St.Label({
             text: label,
             style_class: 'pocketd-chart-label',
+            x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
         }));
 
@@ -1584,12 +1825,13 @@ class PocketdIndicator extends PanelMenu.Button {
         return {col, valLbl, area, state};
     }
 
-    _updateMiniMetricChart(chart, valueText, values, maxVal, inactive, mutedVal) {
+    _updateMiniMetricChart(chart, valueText, values, maxVal, inactive, accentCls = null) {
         chart.valLbl.text = valueText;
-        if (mutedVal) {
-            chart.valLbl.add_style_class_name('muted');
-        } else {
-            chart.valLbl.remove_style_class_name('muted');
+        for (const cls of ['muted', 'gpu-active', 'warn', 'crit']) {
+            chart.valLbl.remove_style_class_name(cls);
+        }
+        if (accentCls) {
+            chart.valLbl.add_style_class_name(accentCls);
         }
         chart.state.values = values;
         chart.state.maxVal = maxVal;
@@ -1597,20 +1839,16 @@ class PocketdIndicator extends PanelMenu.Button {
         chart.area.queue_repaint();
     }
 
-    _makeRowIconButton(ctrl, iconName, getHintText, extraCls, onClick) {
+    _makeRowIconButton(iconName, accessibleName, extraCls, onClick) {
         const btn = new St.Button({
             style_class: extraCls ? `pocketd-action-btn ${extraCls}` : 'pocketd-action-btn',
-            accessible_name: getHintText(),
+            accessible_name: accessibleName,
+            track_hover: true,
             y_align: Clutter.ActorAlign.CENTER,
             child: new St.Icon({
                 icon_name: iconName,
                 style_class: 'pocketd-action-icon',
             }),
-        });
-        btn.connect('notify::hover', () => {
-            if (this._destroyed) return;
-            ctrl.hoverHint = btn.hover ? getHintText() : null;
-            this._updateRowExtraDisplay(ctrl);
         });
         btn.connect('clicked', onClick);
         return btn;
@@ -1643,7 +1881,7 @@ class PocketdIndicator extends PanelMenu.Button {
 
 export default class PocketdExtension extends Extension {
     enable() {
-        this._indicator = new PocketdIndicator();
+        this._indicator = new PocketdIndicator(this.path);
         Main.panel.addToStatusArea(this.uuid, this._indicator);
     }
 

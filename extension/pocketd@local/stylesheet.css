@@ -1,29 +1,36 @@
 .pocketd-panel-box {
-    spacing: 5px;
-    padding: 0 4px;
+    min-width: 24px;
+    min-height: 20px;
+    padding: 0 2px;
 }
 
 .pocketd-panel-icon {
-    icon-size: 15px;
+    icon-size: 16px;
+    padding: 0;
+    margin: 0;
 }
 
 .pocketd-panel-badge {
-    font-size: 11px;
-    font-weight: 700;
-    padding: 1px 6px;
+    font-family: monospace;
+    font-size: 8.5px;
+    font-weight: 800;
+    min-width: 12px;
+    padding: 1px 3px;
     border-radius: 99px;
-    background-color: rgba(255, 255, 255, 0.14);
+    text-align: center;
+    border: 1.5px solid #1e1e20;
+    background-color: rgba(255, 255, 255, 0.18);
     color: #f0f0f0;
 }
 
 .pocketd-panel-badge.running {
-    background-color: rgba(52, 211, 153, 0.22);
-    color: #6ee7b7;
+    background-color: #34d399;
+    color: #052e16;
 }
 
 .pocketd-panel-badge.crashed {
-    background-color: rgba(248, 113, 113, 0.28);
-    color: #fca5a5;
+    background-color: #ef4444;
+    color: #ffffff;
 }
 
 .pocketd-menu-item {
@@ -39,66 +46,72 @@
 }
 
 .pocketd-popup-container {
-    width: 472px;
-    padding: 12px 14px 12px 14px;
-    spacing: 10px;
+    width: 384px;
+    padding: 9px 10px 10px 10px;
+    spacing: 6px;
 }
 
 /* Header */
 .pocketd-header {
-    spacing: 8px;
+    spacing: 5px;
+    padding: 0 2px;
 }
 
 .pocketd-title-box {
-    spacing: 8px;
+    spacing: 5px;
 }
 
 .pocketd-title {
-    font-size: 14px;
+    font-size: 13.5px;
     font-weight: 700;
     color: #f9fafb;
 }
 
 .pocketd-subtitle-count {
-    font-size: 11.5px;
+    font-size: 11px;
     color: #8b949e;
 }
 
-.pocketd-gpu-status {
-    font-size: 11.5px;
+.pocketd-subtitle-crashed {
+    font-size: 11px;
     font-weight: 600;
-    color: #9ca3af;
+    color: #fca5a5;
 }
 
-.pocketd-gpu-status.active {
-    color: #6ee7b7;
-}
-
-.pocketd-gpu-status.sleeping {
-    color: #93c5fd;
+.pocketd-header-sep {
+    width: 1px;
+    height: 12px;
+    margin: 0 2px;
+    background-color: rgba(255, 255, 255, 0.12);
 }
 
 .pocketd-clean-btn {
-    font-size: 11.5px;
+    font-size: 10.5px;
     font-weight: 600;
-    padding: 2px 7px;
-    border-radius: 6px;
-    background-color: rgba(255, 255, 255, 0.06);
+    padding: 2px 6px;
+    border-radius: 5px;
+    background-color: rgba(255, 255, 255, 0.08);
     color: #cbd5e1;
+    transition-duration: 120ms;
 }
 
 .pocketd-clean-btn:hover {
-    background-color: rgba(255, 255, 255, 0.14);
+    background-color: rgba(255, 255, 255, 0.15);
     color: #ffffff;
 }
 
+.pocketd-clean-btn:active {
+    background-color: rgba(255, 255, 255, 0.22);
+}
+
 .pocketd-stop-all-btn {
-    font-size: 11.5px;
+    font-size: 10.5px;
     font-weight: 600;
-    padding: 2px 7px;
-    border-radius: 6px;
+    padding: 2px 6px;
+    border-radius: 5px;
     background-color: transparent;
     color: #fca5a5;
+    transition-duration: 120ms;
 }
 
 .pocketd-stop-all-btn:hover {
@@ -106,23 +119,22 @@
     color: #ffffff;
 }
 
-.pocketd-stop-all-btn.confirming {
-    background-color: rgba(239, 68, 68, 0.36);
-    color: #ffffff;
+.pocketd-stop-all-btn:active {
+    background-color: rgba(248, 113, 113, 0.28);
 }
 
-.pocketd-header-divider {
-    height: 1px;
-    background-color: rgba(255, 255, 255, 0.08);
+.pocketd-stop-all-btn.confirming {
+    background-color: rgba(239, 68, 68, 0.42);
+    color: #ffffff;
 }
 
 /* Inline error banner */
 .pocketd-error-banner {
-    font-size: 11.5px;
+    font-size: 11px;
     color: #fecaca;
-    background-color: rgba(239, 68, 68, 0.22);
-    border-radius: 8px;
-    padding: 6px 10px;
+    background-color: rgba(239, 68, 68, 0.20);
+    border-radius: 6px;
+    padding: 5px 8px;
 }
 
 /* Service list */
@@ -131,71 +143,86 @@
 }
 
 .pocketd-list {
-    spacing: 8px;
+    spacing: 6px;
 }
 
-.pocketd-row {
-    spacing: 4px;
+.pocketd-card {
+    border-radius: 9px;
+    padding: 6px 9px 6px 6px;
+    spacing: 7px;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    background-color: rgba(255, 255, 255, 0.045);
+    transition-duration: 120ms;
+}
+
+.pocketd-card:hover {
+    background-color: rgba(255, 255, 255, 0.075);
+}
+
+.pocketd-card.crashed {
+    background-color: rgba(239, 68, 68, 0.09);
+    border: 1px solid rgba(239, 68, 68, 0.24);
+}
+
+.pocketd-card.crashed:hover {
+    background-color: rgba(239, 68, 68, 0.14);
+}
+
+.pocketd-status-rail {
+    width: 3px;
+    border-radius: 99px;
+    margin: 1px 0;
+    background-color: rgba(255, 255, 255, 0.22);
+}
+
+.pocketd-status-rail.running {
+    background-color: #34d399;
+}
+
+.pocketd-status-rail.crashed {
+    background-color: #f87171;
+}
+
+.pocketd-status-rail.exited {
+    background-color: #38bdf8;
+}
+
+.pocketd-card-content {
+    spacing: 2px;
 }
 
 .pocketd-row-id {
-    width: 22px;
-    padding-top: 11px;
-    text-align: left;
     font-family: monospace;
     font-size: 10.5px;
-    font-weight: 600;
-    color: rgba(255, 255, 255, 0.34);
+    font-weight: 700;
+    color: rgba(255, 255, 255, 0.40);
 }
 
-/* 4 distinct status surface tints */
-.pocketd-body {
-    border-radius: 10px;
-    padding: 8px 12px 9px 12px;
-    spacing: 3px;
+.pocketd-row-id.running {
+    color: #6ee7b7;
 }
 
-.pocketd-body.running {
-    background-color: rgba(34, 197, 94, 0.10);
+.pocketd-row-id.crashed {
+    color: #fca5a5;
 }
 
-.pocketd-body.running:hover {
-    background-color: rgba(34, 197, 94, 0.15);
-}
-
-.pocketd-body.crashed {
-    background-color: rgba(239, 68, 68, 0.16);
-}
-
-.pocketd-body.crashed:hover {
-    background-color: rgba(239, 68, 68, 0.22);
-}
-
-.pocketd-body.exited {
-    background-color: rgba(56, 189, 248, 0.09);
-}
-
-.pocketd-body.exited:hover {
-    background-color: rgba(56, 189, 248, 0.14);
-}
-
-.pocketd-body.stopped {
-    background-color: rgba(255, 255, 255, 0.04);
-}
-
-.pocketd-body.stopped:hover {
-    background-color: rgba(255, 255, 255, 0.07);
+.pocketd-row-id.exited {
+    color: #7dd3fc;
 }
 
 /* Row 1: Title + actions */
 .pocketd-body-top {
-    spacing: 8px;
+    spacing: 6px;
 }
 
 .pocketd-svc-title {
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 600;
     color: #f3f4f6;
+}
+
+.pocketd-svc-title.muted {
+    color: rgba(243, 244, 246, 0.56);
 }
 
 .pocketd-actions {
@@ -205,22 +232,41 @@
 .pocketd-action-sep {
     width: 1px;
     height: 12px;
-    margin: 0 4px;
-    background-color: rgba(255, 255, 255, 0.11);
+    margin: 0 3px;
+    background-color: rgba(255, 255, 255, 0.10);
 }
 
 .pocketd-action-btn {
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
     padding: 0;
-    border-radius: 6px;
+    border-radius: 5px;
     background-color: transparent;
-    color: rgba(255, 255, 255, 0.52);
+    color: rgba(255, 255, 255, 0.56);
+    transition-duration: 120ms;
 }
 
 .pocketd-action-btn:hover {
-    background-color: rgba(255, 255, 255, 0.12);
+    background-color: rgba(255, 255, 255, 0.13);
     color: #ffffff;
+}
+
+.pocketd-action-btn:active {
+    background-color: rgba(255, 255, 255, 0.20);
+}
+
+.pocketd-action-btn.crashed-logs {
+    background-color: rgba(239, 68, 68, 0.20);
+    color: #fecaca;
+}
+
+.pocketd-action-btn.crashed-logs:hover {
+    background-color: rgba(239, 68, 68, 0.34);
+    color: #ffffff;
+}
+
+.pocketd-action-btn.start {
+    color: rgba(110, 231, 183, 0.82);
 }
 
 .pocketd-action-btn.start:hover {
@@ -234,31 +280,45 @@
 }
 
 .pocketd-action-btn.remove {
-    color: rgba(255, 255, 255, 0.28);
+    color: rgba(255, 255, 255, 0.34);
 }
 
 .pocketd-action-btn.remove:hover {
-    background-color: rgba(248, 113, 113, 0.26);
+    background-color: rgba(248, 113, 113, 0.24);
     color: #fecaca;
 }
 
-.pocketd-action-btn.remove.confirming {
-    background-color: rgba(239, 68, 68, 0.42);
-    color: #ffffff;
+.pocketd-action-btn.busy,
+.pocketd-remove-confirm-btn.busy {
+    opacity: 0.4;
 }
 
-.pocketd-action-btn.busy {
-    opacity: 0.4;
+.pocketd-remove-confirm-btn {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background-color: rgba(239, 68, 68, 0.65);
+    color: #ffffff;
+    transition-duration: 120ms;
+}
+
+.pocketd-remove-confirm-btn:hover {
+    background-color: rgba(239, 68, 68, 0.82);
 }
 
 .pocketd-action-icon {
     icon-size: 13px;
 }
 
-/* Row 2: Extra metadata & inline hover hint */
+/* Row 2: Extra metadata + inline ports */
+.pocketd-meta-row {
+    spacing: 6px;
+}
+
 .pocketd-extra {
-    font-size: 11px;
-    color: rgba(255, 255, 255, 0.48);
+    font-size: 10.5px;
+    color: rgba(255, 255, 255, 0.45);
 }
 
 .pocketd-extra.crashed {
@@ -266,68 +326,138 @@
 }
 
 .pocketd-extra.exited {
-    color: #7dd3fc;
+    color: rgba(125, 211, 252, 0.85);
 }
 
 .pocketd-extra.pending {
     color: #fde68a;
 }
 
-.pocketd-extra.hint {
-    color: rgba(255, 255, 255, 0.84);
+.pocketd-ports-inline {
+    spacing: 4px;
+}
+
+.pocketd-ports-overflow {
+    spacing: 3px;
+    padding-top: 3px;
+}
+
+.pocketd-ports-line {
+    spacing: 4px;
+}
+
+.pocketd-port-badge {
+    padding: 1px 5px;
+    border-radius: 5px;
+    background-color: rgba(59, 130, 246, 0.16);
+    border: 1px solid rgba(96, 165, 250, 0.22);
+    color: #93c5fd;
+    transition-duration: 120ms;
+}
+
+.pocketd-port-badge:hover {
+    background-color: rgba(59, 130, 246, 0.34);
+    color: #ffffff;
+}
+
+.pocketd-port-badge:active {
+    background-color: rgba(59, 130, 246, 0.44);
+}
+
+.pocketd-port-badge-inner {
+    spacing: 2px;
+}
+
+.pocketd-port-text {
+    font-family: monospace;
+    font-size: 10.5px;
+    font-weight: 700;
+}
+
+.pocketd-port-arrow {
+    font-size: 9.5px;
+    font-weight: 700;
+    color: rgba(147, 197, 253, 0.72);
+}
+
+.pocketd-port-badge:hover .pocketd-port-arrow {
+    color: #ffffff;
+}
+
+.pocketd-port-more {
+    font-family: monospace;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background-color: rgba(255, 255, 255, 0.10);
+    color: rgba(255, 255, 255, 0.75);
+    transition-duration: 120ms;
+}
+
+.pocketd-port-more:hover {
+    background-color: rgba(255, 255, 255, 0.20);
+    color: #ffffff;
+}
+
+/* Crashed clickable fault box */
+.pocketd-error-box {
+    margin-top: 4px;
+    padding: 4px 7px;
+    border-radius: 5px;
+    background-color: rgba(0, 0, 0, 0.30);
+    border-left: 2px solid rgba(248, 113, 113, 0.80);
+    transition-duration: 120ms;
+}
+
+.pocketd-error-box:hover {
+    background-color: rgba(0, 0, 0, 0.44);
+}
+
+.pocketd-error-box-inner {
+    spacing: 6px;
 }
 
 .pocketd-last-error {
     font-family: monospace;
-    font-size: 10.5px;
-    color: rgba(254, 202, 202, 0.86);
-    padding-top: 2px;
+    font-size: 10px;
+    color: rgba(254, 202, 202, 0.90);
 }
 
-/* Listening TCP port badges */
-.pocketd-ports-row {
-    spacing: 5px;
-    padding-top: 3px;
+.pocketd-error-hint {
+    font-size: 9.5px;
+    color: rgba(252, 165, 165, 0.55);
 }
 
-.pocketd-port-badge {
-    font-family: monospace;
-    font-size: 10.5px;
-    font-weight: 600;
-    padding: 1px 6px;
-    border-radius: 5px;
-    background-color: rgba(96, 165, 250, 0.16);
-    color: #93c5fd;
+.pocketd-error-box:hover .pocketd-error-hint {
+    color: #fecaca;
 }
 
-.pocketd-port-badge:hover {
-    background-color: rgba(96, 165, 250, 0.30);
-    color: #ffffff;
-}
-
-/* Row 3: 4 frameless sparklines */
+/* Row 3: 4 sparklines in a single row */
 .pocketd-charts-row {
-    padding-top: 6px;
-    spacing: 16px;
+    margin-top: 4px;
+    padding-top: 5px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    spacing: 8px;
 }
 
 .pocketd-chart-col {
-    spacing: 3px;
+    spacing: 1px;
 }
 
 .pocketd-chart-hdr {
-    spacing: 4px;
+    spacing: 3px;
 }
 
 .pocketd-chart-label {
     font-size: 9.5px;
     font-weight: 600;
-    color: rgba(255, 255, 255, 0.44);
+    color: rgba(255, 255, 255, 0.42);
 }
 
 .pocketd-chart-val {
     font-family: monospace;
-    font-size: 10.5px;
+    font-size: 10px;
     font-weight: 700;
     color: #e5e7eb;
 }
@@ -337,14 +467,32 @@
     font-weight: 500;
 }
 
+.pocketd-chart-val.gpu-active {
+    color: #6ee7b7;
+}
+
+.pocketd-chart-val.warn {
+    color: #fbbf24;
+}
+
+.pocketd-chart-val.crit {
+    color: #f87171;
+}
+
 .pocketd-chart-canvas {
-    height: 22px;
+    height: 14px;
 }
 
 /* Empty state */
 .pocketd-empty-box {
-    padding: 22px 8px;
-    spacing: 6px;
+    padding: 16px 8px;
+    spacing: 5px;
+}
+
+.pocketd-empty-icon {
+    icon-size: 24px;
+    color: rgba(255, 255, 255, 0.28);
+    padding-bottom: 2px;
 }
 
 .pocketd-empty-title {
