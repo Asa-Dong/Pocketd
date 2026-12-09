@@ -1,0 +1,7 @@
+{
+  "uuid": "pocketd@local",
+  "name": "Pocketd",
+  "description": "Taskbar panel for Pocketd background dev services with live CPU/RAM/GPU/VRAM and port monitoring.",
+  "shell-version": ["46", "47", "48"],
+  "version": 2
+}
