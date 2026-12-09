@@ -2,6 +2,8 @@
 
 轻量级 Linux 开发服务任务栏托管工具：**Zig 单二进制（Daemon + CLI）+ GNOME Shell 48 原生任务栏扩展**。
 
+![Pocketd CLI 与 GNOME Shell 任务栏弹窗预览](assets/screenshot.png)
+
 ## 特性
 
 - **极简启动**：终端里在任意命令前加 `pk` 即可后台托管，关闭终端服务继续运行；自动注入 `PYTHONUNBUFFERED=1`，同步检测命令/目录错误绝不污染列表。
